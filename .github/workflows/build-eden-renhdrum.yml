@@ -50,9 +50,22 @@ jobs:
         run: |
           git config user.name  "ci"
           git config user.email "ci@example.invalid"
-          # Only 0001: 0002 (trace) needs HID command 214, which upstream Eden may lack.
-          # If this fails, the log shows the conflicting files; the job stops here on purpose.
-          git am --3way ../patches-repo/patches/0001-*.patch
+          P="$(ls ../patches-repo/patches/0001-*.patch)"
+
+          if git am --3way --exclude='.reuse/dep5' "$P"; then
+            echo "Applied cleanly with git am"
+          else
+            git am --abort || true
+            echo "git am failed, retrying with git apply --reject"
+            git apply --reject --whitespace=nowarn --exclude='.reuse/dep5' "$P" || true
+            REJ="$(find . -name '*.rej' -not -path './.git/*')"
+            if [ -n "$REJ" ]; then
+              echo "=== CONFLICTS ==="
+              for f in $REJ; do echo "----- $f"; cat "$f"; done
+              exit 1
+            fi
+            echo "Applied with git apply (no rejects)"
+          fi
 
       - name: Install Qt 6.8.3
         uses: jurplel/install-qt-action@v4
