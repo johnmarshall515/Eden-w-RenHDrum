@@ -73,13 +73,7 @@ jobs:
           p = "cpmfile.json"
           s = rd(p)
           if '"sdl3-hdrumble"' not in s:
-              try:
-                  data = json.loads(s)
-              except Exception as e:
-                  fail("cpmfile.json is not plain JSON: %s" % e)
-              for k, v in data.items():
-                  if k.startswith("sdl3"):
-                      print("cpmfile entry:", k, json.dumps(v))
+              data = json.loads(s)
               entry = {
                   "hash": "df5a323af7ac366661a3c0e887969c72584d232f3cc211419d59b0487b620b6b2859d4549c9e8df002ee489290062e466fcfddf7edc0872a37b1f2845e81c0f3",
                   "min_version": "3.2.10",
@@ -137,23 +131,42 @@ jobs:
           if "renhdrum_mutex" not in s:
               old = "    mutable std::mutex mutex;\n"
               if s.count(old) != 1:
-                  fail("expected exactly one '%s' in sdl_driver.cpp, found %d" % (old.strip(), s.count(old)))
+                  fail("expected exactly one mutex member, found %d" % s.count(old))
               s = s.replace(old, old + "\n    mutable std::mutex renhdrum_mutex;\n    std::shared_ptr<RenHDrumPad> renhdrum;\n", 1)
-          wr(p, s)
 
-          # 5. Show what still needs manual work
-          for name in ("void SDLDriver::InitJoystick(", "void SDLDriver::CloseJoysticks("):
-              i = s.find(name)
-              print("=====", name)
+          # 5. InitJoystick: replace only the map-lock section
+          if "RenHDrumPad::Create" not in s:
+              i = s.find("void SDLDriver::InitJoystick(")
               if i < 0:
-                  print("(not found)")
-                  continue
-              j = s.find("\n}\n", i)
-              print(s[i:j + 3])
-          print("===== END. InitJoystick and CloseJoysticks need manual edits.")
-          sys.exit(1)
-          PY
+                  fail("InitJoystick not found")
+              marker = "    std::scoped_lock lock{joystick_map_mutex};\n    if (joystick_map.find(guid) == joystick_map.end()) {"
+              j = s.find(marker, i)
+              if j < 0:
+                  fail("InitJoystick map section not found")
+              k = s.find("\n}\n", j)
+              if k < 0:
+                  fail("end of InitJoystick not found")
+              NEW_INIT = """    // Created outside the map lock: see the lock-ordering note in CloseJoysticks
+    auto renhdrum_pad = RenHDrumPad::Create(sdl_joystick, sdl_gamecontroller);
 
+    // Motion sensors are enabled after the map lock is released
+    std::shared_ptr<SDLJoystick> added;
+    {
+        std::scoped_lock lock{joystick_map_mutex};
+        if (joystick_map.find(guid) == joystick_map.end()) {
+            added = std::make_shared<SDLJoystick>(guid, 0, sdl_joystick, sdl_gamecontroller,
+                                                  std::move(renhdrum_pad));
+            PreSetController(added->GetPadIdentifier());
+            SetBattery(added->GetPadIdentifier(),
+                       added->GetBatteryLevel(battery_state, battery_percent));
+            joystick_map[guid].emplace_back(added);
+        } else {
+            auto& joystick_guid_list = joystick_map[guid];
+            const auto joystick_it =
+                std::find_if(joystick_guid_list.begin(), joystick_guid_list.end(),
+                             [](const auto& joystick) { return !joystick->GetSDLJoystick(); });
+            if (joystick_it != joystick_guid_list.end()) {
+                const int port =
       - name: Install Qt 6.8.3
         uses: jurplel/install-qt-action@v4
         with:
