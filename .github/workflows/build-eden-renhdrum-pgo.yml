@@ -1,0 +1,143 @@
+name: Build Eden PGO + RenHDrum
+
+# Reproduces Eden's own "amd64 / clang / pgo" Windows job (MSYS2 UCRT64 + clang +
+# Eden-CI/PGO profile), with the RenHDrum patch applied and renhdrum.dll added.
+
+on:
+  workflow_dispatch:
+    inputs:
+      eden_sha:
+        description: "FULL Eden commit hash (nightly ef22d01ad2)"
+        default: "ef22d01ad266118edfd67c7e04a07e4f019023a8"
+      patch_ref:
+        description: "renhdrum-eden branch/commit"
+        default: "main"
+      renhdrum_tag:
+        description: "RenHDrum release tag for renhdrum.dll"
+        default: "v0.7.0"
+      renhdrum_sha256:
+        description: "Expected SHA-256 of renhdrum.dll"
+        default: "22c2adb5139f398fb14a3ea194a813a288ee49f0fdde98a08e1deec79487ad59"
+      pgo_target:
+        description: "pgo (profile-guided) or standard"
+        default: "pgo"
+
+jobs:
+  build:
+    runs-on: windows-latest
+    timeout-minutes: 360
+    env:
+      # variables the Eden CI scripts expect
+      BUILD_ID: nightly
+      DEVEL: "true"
+      TARGET: amd64
+      COMPILER: clang
+      PGO_TARGET: ${{ inputs.pgo_target }}
+      ARCH: amd64-clang-${{ inputs.pgo_target }}
+      RELEASE_PGO_HOST: github.com
+      RELEASE_PGO_REPO: Eden-CI/PGO
+      ARTIFACT_REF: renhdrum-${{ inputs.renhdrum_tag }}
+
+    steps:
+      - name: Keep LF line endings
+        shell: bash
+        run: git config --global core.autocrlf false
+
+      - name: Get this repo (for fix_eden_patch.py)
+        uses: actions/checkout@v4
+        with:
+          path: self
+
+      - name: Get the RenHDrum patch series
+        uses: actions/checkout@v4
+        with:
+          repository: samaBR85/renhdrum-eden
+          ref: ${{ inputs.patch_ref }}
+          path: patches-repo
+
+      - name: Get Eden source (exact commit, GitHub mirror)
+        shell: bash
+        run: |
+          mkdir eden && cd eden
+          git init -q
+          git remote add origin https://github.com/eden-emulator/mirror
+          git fetch --depth 1 origin "${{ inputs.eden_sha }}"
+          git checkout -q FETCH_HEAD
+          git log -1 --format='%H %s'
+
+      - name: Get Eden CI build scripts
+        shell: bash
+        run: |
+          git clone --depth 1 https://github.com/Eden-CI/Workflow wf
+          cp -r wf/.ci eden/.ci
+
+      - name: Apply patch 0001 (HD Rumble)
+        shell: bash
+        working-directory: eden
+        run: |
+          P="$(ls ../patches-repo/patches/0001-*.patch)"
+          git apply --reject --whitespace=nowarn --exclude='.reuse/dep5' "$P" || echo "(rejects expected, fixing by script)"
+          find . -name '*.rej' -not -path './.git/*' -delete
+          find . -name '*.orig' -not -path './.git/*' -delete
+          python ../self/fix_eden_patch.py
+
+      - name: Download and verify renhdrum.dll
+        shell: bash
+        working-directory: eden
+        run: |
+          curl -fsSL -o renhdrum.dll \
+            "https://github.com/trzz1214/RenHDrum/releases/download/${{ inputs.renhdrum_tag }}/renhdrum.dll"
+          ACTUAL="$(sha256sum renhdrum.dll | cut -d' ' -f1)"
+          echo "expected: ${{ inputs.renhdrum_sha256 }}"
+          echo "actual:   $ACTUAL"
+          test "$ACTUAL" = "${{ inputs.renhdrum_sha256 }}"
+
+      - name: Setup MSYS2 (UCRT64)
+        id: msys2
+        uses: msys2/setup-msys2@v2
+        with:
+          msystem: UCRT64
+          update: true
+          install: >-
+            git make autoconf libtool automake-wrapper patch jq
+            pactoys ninja
+          pacboy: >-
+            qt6-tools:p qt6-translations:p qt6-svg:p
+            7zip:p sccache:p cmake:p toolchain:p clang:p python-pip:p lld:p
+            openssl:p boost:p fmt:p lz4:p nlohmann-json:p zlib:p zstd:p
+            vulkan-memory-allocator:p vulkan-devel:p glslang:p
+            enet:p opus:p mbedtls:p libusb:p unordered_dense:p
+            jbigkit:p xz:p libdeflate:p bzip2:p lerc:p graphite2:p crt-git:p
+            libwebp:p libtiff:p brotli:p
+
+      - name: Configure
+        shell: msys2 {0}
+        working-directory: eden
+        run: |
+          ./.ci/build/configure.sh \
+            -DENABLE_RENHDRUM=ON -DRENHDRUM_DOWNLOAD=OFF -DRENHDRUM_SDL_PATCHES=OFF
+        env:
+          MSYS2_LOCATION: ${{ steps.msys2.outputs.msys2-location }}
+
+      - name: Build
+        shell: msys2 {0}
+        working-directory: eden
+        run: cmake --build build
+
+      - name: Package
+        shell: msys2 {0}
+        working-directory: eden
+        run: |
+          ./.ci/package/windows.sh
+          ZIP="$(ls artifacts/*.zip | head -n1)"
+          7z a "$ZIP" renhdrum.dll
+          echo "=== zip contents ==="
+          7z l "$ZIP" | head -60
+        env:
+          MSYS_TOOLCHAIN: UCRT64
+
+      - name: Upload artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: Eden-${{ env.ARCH }}-renhdrum-${{ inputs.renhdrum_tag }}
+          path: eden/artifacts/*.zip
