@@ -77,7 +77,7 @@ jobs:
           choco install ninja -y --no-progress
           mkdir -p "$RUNNER_TEMP/glslang"
           curl -fsSL -o "$RUNNER_TEMP/glslang.zip" \
-            https://github.com/KhronosGroup/glslang/releases/download/main-tot/glslang-main-windows-Release.zip
+            https://github.com/KhronosGroup/glslang/releases/download/16.6.0/glslang-16.6.0-windows-x86_64-release.zip
           unzip -q "$RUNNER_TEMP/glslang.zip" -d "$RUNNER_TEMP/glslang"
           GLSL_BIN="$(dirname "$(find "$RUNNER_TEMP/glslang" -name glslang.exe | head -n1)")"
           cp "$GLSL_BIN/glslang.exe" "$GLSL_BIN/glslangValidator.exe"
