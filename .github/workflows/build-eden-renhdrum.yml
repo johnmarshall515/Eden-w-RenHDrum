@@ -51,21 +51,108 @@ jobs:
           git config user.name  "ci"
           git config user.email "ci@example.invalid"
           P="$(ls ../patches-repo/patches/0001-*.patch)"
+          git apply --reject --whitespace=nowarn --exclude='.reuse/dep5' "$P" || echo "(rejects expected, fixing by script)"
+          find . -name '*.rej' -not -path './.git/*' -delete
+          find . -name '*.orig' -not -path './.git/*' -delete
+          python - <<'PY'
+          import json, sys
 
-          if git am --3way --exclude='.reuse/dep5' "$P"; then
-            echo "Applied cleanly with git am"
-          else
-            git am --abort || true
-            echo "git am failed, retrying with git apply --reject"
-            git apply --reject --whitespace=nowarn --exclude='.reuse/dep5' "$P" || true
-            REJ="$(find . -name '*.rej' -not -path './.git/*')"
-            if [ -n "$REJ" ]; then
-              echo "=== CONFLICTS ==="
-              for f in $REJ; do echo "----- $f"; cat "$f"; done
-              exit 1
-            fi
-            echo "Applied with git apply (no rejects)"
-          fi
+          def rd(p):
+              with open(p, encoding="utf-8", newline="") as f:
+                  return f.read()
+
+          def wr(p, s):
+              with open(p, "w", encoding="utf-8", newline="") as f:
+                  f.write(s)
+
+          def fail(msg):
+              print("FIX-UP FAILED:", msg)
+              sys.exit(1)
+
+          # 1. cpmfile.json: add the sdl3-hdrumble package
+          p = "cpmfile.json"
+          s = rd(p)
+          if '"sdl3-hdrumble"' not in s:
+              try:
+                  data = json.loads(s)
+              except Exception as e:
+                  fail("cpmfile.json is not plain JSON: %s" % e)
+              for k, v in data.items():
+                  if k.startswith("sdl3"):
+                      print("cpmfile entry:", k, json.dumps(v))
+              entry = {
+                  "hash": "df5a323af7ac366661a3c0e887969c72584d232f3cc211419d59b0487b620b6b2859d4549c9e8df002ee489290062e466fcfddf7edc0872a37b1f2845e81c0f3",
+                  "min_version": "3.2.10",
+                  "package": "SDL3",
+                  "repo": "libsdl-org/SDL",
+                  "version": "release-3.4.8",
+                  "patches": ["0001-hdrumble.patch", "0002-hdrumble-idle-write.patch"],
+              }
+              new = {}
+              for k, v in data.items():
+                  new[k] = v
+                  if k == "sdl3":
+                      new["sdl3-hdrumble"] = entry
+              if "sdl3-hdrumble" not in new:
+                  new["sdl3-hdrumble"] = entry
+              wr(p, json.dumps(new, indent=4, ensure_ascii=False) + "\n")
+
+          # 2. src/input_common/CMakeLists.txt
+          p = "src/input_common/CMakeLists.txt"
+          s = rd(p)
+          if "ENABLE_RENHDRUM" not in s:
+              s = s.rstrip("\n") + """
+
+          if (ENABLE_RENHDRUM AND NOT ANDROID)
+              target_compile_definitions(input_common PRIVATE ENABLE_RENHDRUM)
+              target_include_directories(input_common PRIVATE ${PROJECT_SOURCE_DIR}/externals/renhdrum)
+              if (RENHDRUM_SDL_PATCHES)
+                  target_compile_definitions(input_common PRIVATE RENHDRUM_SDL_HDRUMBLE)
+              endif()
+          endif()
+          """
+              wr(p, s)
+
+          # 3. sdl_driver.h
+          p = "src/input_common/drivers/sdl_driver.h"
+          s = rd(p)
+          if "mutable std::mutex joystick_map_mutex;" not in s:
+              if "    std::mutex joystick_map_mutex;" not in s:
+                  fail("joystick_map_mutex not found in sdl_driver.h")
+              s = s.replace("    std::mutex joystick_map_mutex;", "    mutable std::mutex joystick_map_mutex;", 1)
+              wr(p, s)
+
+          # 4. sdl_driver.cpp: includes and members
+          p = "src/input_common/drivers/sdl_driver.cpp"
+          s = rd(p)
+          if "renhdrum_pad.h" not in s:
+              old = '#include "input_common/drivers/sdl_driver.h"\n'
+              if old not in s:
+                  fail("sdl_driver.h include not found")
+              s = s.replace(old, '#include "input_common/drivers/renhdrum_pad.h"\n' + old, 1)
+          if "<chrono>" not in s:
+              s = s.replace("#include <array>\n", "#include <array>\n#include <chrono>\n", 1)
+          if "<vector>" not in s:
+              s = s.replace("#include <array>\n", "#include <array>\n#include <vector>\n", 1)
+          if "renhdrum_mutex" not in s:
+              old = "    mutable std::mutex mutex;\n"
+              if s.count(old) != 1:
+                  fail("expected exactly one '%s' in sdl_driver.cpp, found %d" % (old.strip(), s.count(old)))
+              s = s.replace(old, old + "\n    mutable std::mutex renhdrum_mutex;\n    std::shared_ptr<RenHDrumPad> renhdrum;\n", 1)
+          wr(p, s)
+
+          # 5. Show what still needs manual work
+          for name in ("void SDLDriver::InitJoystick(", "void SDLDriver::CloseJoysticks("):
+              i = s.find(name)
+              print("=====", name)
+              if i < 0:
+                  print("(not found)")
+                  continue
+              j = s.find("\n}\n", i)
+              print(s[i:j + 3])
+          print("===== END. InitJoystick and CloseJoysticks need manual edits.")
+          sys.exit(1)
+          PY
 
       - name: Install Qt 6.8.3
         uses: jurplel/install-qt-action@v4
