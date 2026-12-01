@@ -28,6 +28,8 @@ jobs:
         shell: bash
 
     steps:
+      - name: Keep LF line endings
+        run: git config --global core.autocrlf false
       - name: Get the RenHDrum patch series
         uses: actions/checkout@v4
         with:
