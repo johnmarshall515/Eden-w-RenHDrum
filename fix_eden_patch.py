@@ -81,7 +81,7 @@ if "<chrono>" not in s:
 if "<vector>" not in s:
     s = s.replace("#include <array>\n", "#include <array>\n#include <vector>\n", 1)
 
-if "renhdrum_mutex" not in s:
+if "mutable std::mutex renhdrum_mutex;" not in s:
     old = "    mutable std::mutex mutex;\n"
     if s.count(old) != 1:
         fail("expected exactly one mutex member, found %d" % s.count(old))
