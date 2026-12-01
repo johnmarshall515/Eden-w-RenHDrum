@@ -1,0 +1,116 @@
+name: Build Eden + RenHDrum
+
+# Put this file in your own fork/repo at .github/workflows/build-eden-renhdrum.yml
+# then run it from the Actions tab ("Run workflow").
+
+on:
+  workflow_dispatch:
+    inputs:
+      eden_ref:
+        description: "Eden commit/tag to build (nightly ef22d01ad2)"
+        default: "ef22d01ad2"
+      patch_ref:
+        description: "renhdrum-eden branch/commit (pin a commit for reproducibility)"
+        default: "main"
+      renhdrum_tag:
+        description: "RenHDrum release tag for renhdrum.dll"
+        default: "v0.7.0"
+      renhdrum_sha256:
+        description: "Expected SHA-256 of renhdrum.dll"
+        default: "22c2adb5139f398fb14a3ea194a813a288ee49f0fdde98a08e1deec79487ad59"
+
+jobs:
+  build:
+    runs-on: windows-2022
+    timeout-minutes: 240
+    defaults:
+      run:
+        shell: bash
+
+    steps:
+      - name: Get the RenHDrum patch series
+        uses: actions/checkout@v4
+        with:
+          repository: samaBR85/renhdrum-eden
+          ref: ${{ inputs.patch_ref }}
+          path: patches-repo
+
+      - name: Clone Eden
+        run: |
+          git clone --recursive https://git.eden-emu.dev/eden-emu/eden eden
+          cd eden
+          git checkout "${{ inputs.eden_ref }}"
+          git submodule update --init --recursive
+          git rev-parse HEAD
+
+      - name: Apply patch 0001 (HD Rumble)
+        working-directory: eden
+        run: |
+          git config user.name  "ci"
+          git config user.email "ci@example.invalid"
+          # Only 0001: 0002 (trace) needs HID command 214, which upstream Eden may lack.
+          # If this fails, the log shows the conflicting files; the job stops here on purpose.
+          git am --3way ../patches-repo/patches/0001-*.patch
+
+      - name: Install Qt 6.8.3
+        uses: jurplel/install-qt-action@v4
+        with:
+          version: "6.8.3"
+          host: windows
+          target: desktop
+          arch: win64_msvc2022_64
+          modules: qtmultimedia
+          cache: true
+
+      - name: Visual Studio environment
+        uses: ilammy/msvc-dev-cmd@v1
+        with:
+          arch: x64
+
+      - name: Install Ninja and glslang
+        run: |
+          choco install ninja -y --no-progress
+          mkdir -p "$RUNNER_TEMP/glslang"
+          curl -fsSL -o "$RUNNER_TEMP/glslang.zip" \
+            https://github.com/KhronosGroup/glslang/releases/download/main-tot/glslang-main-windows-Release.zip
+          unzip -q "$RUNNER_TEMP/glslang.zip" -d "$RUNNER_TEMP/glslang"
+          GLSL_BIN="$(dirname "$(find "$RUNNER_TEMP/glslang" -name glslang.exe | head -n1)")"
+          cp "$GLSL_BIN/glslang.exe" "$GLSL_BIN/glslangValidator.exe"
+          echo "$GLSL_BIN" >> "$GITHUB_PATH"
+
+      - name: Configure
+        working-directory: eden
+        run: |
+          cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release \
+            -DYUZU_TESTS=OFF -DYUZU_CMD=ON -DYUZU_ROOM=OFF \
+            -DYUZU_USE_BUNDLED_QT=OFF \
+            -DCMAKE_PREFIX_PATH="${QT_ROOT_DIR}" \
+            -DENABLE_RENHDRUM=ON -DRENHDRUM_DOWNLOAD=OFF -DRENHDRUM_SDL_PATCHES=ON \
+            -DVulkanHeaders_FORCE_BUNDLED=ON -DVulkanUtilityLibraries_FORCE_BUNDLED=ON
+
+      - name: Build
+        working-directory: eden
+        run: cmake --build build
+
+      - name: Download and verify renhdrum.dll
+        run: |
+          curl -fsSL -o renhdrum.dll \
+            "https://github.com/trzz1214/RenHDrum/releases/download/${{ inputs.renhdrum_tag }}/renhdrum.dll"
+          ACTUAL="$(sha256sum renhdrum.dll | cut -d' ' -f1)"
+          echo "expected: ${{ inputs.renhdrum_sha256 }}"
+          echo "actual:   $ACTUAL"
+          test "$ACTUAL" = "${{ inputs.renhdrum_sha256 }}"
+
+      - name: Package
+        run: |
+          mkdir -p dist
+          cp eden/build/bin/*.exe dist/
+          "${QT_ROOT_DIR}/bin/windeployqt6.exe" --release dist/eden.exe || \
+            "${QT_ROOT_DIR}/bin/windeployqt.exe" --release dist/eden.exe
+          cp renhdrum.dll dist/
+          cd dist && 7z a ../Eden-renhdrum-${{ inputs.renhdrum_tag }}.zip . > /dev/null
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Eden-renhdrum-${{ inputs.renhdrum_tag }}
+          path: Eden-renhdrum-${{ inputs.renhdrum_tag }}.zip
