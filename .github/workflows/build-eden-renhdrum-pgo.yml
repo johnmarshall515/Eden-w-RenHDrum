@@ -75,15 +75,33 @@ jobs:
           test -f eden/.ci/build/configure.sh
           chmod +x eden/.ci/build/*.sh eden/.ci/package/*.sh
 
-      - name: Apply patch 0001 (HD Rumble)
+      - name: Unpack the port bundle
+        shell: bash
+        run: |
+          test -f self/ns2-port.zip || { echo "ns2-port.zip is missing from the repo root"; exit 1; }
+          mkdir port && unzip -q self/ns2-port.zip -d port
+          ls port port/overlay
+
+      - name: Apply the RenHDrum port (3 stages)
         shell: bash
         working-directory: eden
         run: |
+          echo "== stage 1: samaBR85 patch (SDL driver hooks, CMake), minus parts the NS2 port replaces"
           P="$(ls ../patches-repo/patches/0001-*.patch)"
-          git apply --reject --whitespace=nowarn --exclude='.reuse/dep5' "$P" || echo "(rejects expected, fixing by script)"
+          git apply --reject --whitespace=nowarn \
+            --exclude='.reuse/dep5' --exclude='src/common/settings.h' --exclude='src/frontend_common/config.*' \
+            --exclude='externals/renhdrum/renhdrum.h' --exclude='src/input_common/drivers/renhdrum_pad.*' \
+            --exclude='src/yuzu/configuration/configure_hd_rumble.*' \
+            --exclude='src/yuzu/configuration/configure_vibration.cpp' "$P" || echo "(rejects expected, fixed by stage 2)"
           find . -name '*.rej' -not -path './.git/*' -delete
           find . -name '*.orig' -not -path './.git/*' -delete
-          python ../self/fix_eden_patch.py
+          echo "== stage 2: fix the hunks that do not apply to upstream Eden"
+          python ../port/fix_eden_patch.py
+          echo "== stage 3: Brontide-NS2 driver, settings store and dialogs"
+          python ../port/apply_ns2_port.py
+          grep -q "class RenHDrumValues" src/common/settings.h
+          test -f src/input_common/drivers/renhdrum_pad.cpp
+          echo "port applied"
 
       - name: Download and verify renhdrum.dll
         shell: bash
