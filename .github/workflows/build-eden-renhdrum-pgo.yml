@@ -69,7 +69,11 @@ jobs:
         shell: bash
         run: |
           git clone --depth 1 https://github.com/Eden-CI/Workflow wf
-          cp -r wf/.ci eden/.ci
+          # Eden already has a .ci folder, so merge into it (plain cp -r would nest)
+          mkdir -p eden/.ci
+          cp -r wf/.ci/. eden/.ci/
+          test -f eden/.ci/build/configure.sh
+          chmod +x eden/.ci/build/*.sh eden/.ci/package/*.sh
 
       - name: Apply patch 0001 (HD Rumble)
         shell: bash
